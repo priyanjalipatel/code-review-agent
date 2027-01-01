@@ -2,7 +2,7 @@ Package {
     name: "blood_review"
     version: "0.1.0"
     entry: "blood_review.main"
-    toolchain: "0.0.28"
+    toolchain: "0.0.30"
     deps: [
         Dep { name: "git", source: .Blood, caps: [.Env, .Fs] }
         Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }

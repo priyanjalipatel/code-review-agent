@@ -8,7 +8,7 @@ A code review agent written in [Blood](https://blood-lang.org).
 
 You need Linux, or macOS 15+ on Apple Silicon. On Linux, install Clang 16 or newer. On macOS, install the Xcode Command Line Tools.
 
-1. Install [Blood](https://blood-lang.org). This project uses version 0.0.28; if yours differs, Blood offers to download the right one.
+1. Install [Blood](https://blood-lang.org) version 0.0.30. If you have a different version, Blood offers to download the right one.
 
    ```sh
    curl -fsSL https://blood-lang.org/install.sh | sh
@@ -79,11 +79,12 @@ bench/run.py --model NAME    # measure another Ollama model
 
 This reviews 24 small files: 12 with a known bug and 12 correct versions of the same code. A bug counts as caught when a finding points at one of its lines, so read the explanations too. `bench/expected.tsv` lists the bugs.
 
-| Model | Bugs caught | Correct files with false alarms |
-|---|---|---|
-| `qwen2.5-coder:3b` (1 January 2027) | 0 of 12 | 1 of 12 |
+| Model | Prompt | Bugs with a line match | Correct files with false alarms |
+|---|---|---|---|
+| `qwen2.5-coder:3b` (1 January 2027) | Original | 0 of 12 | 1 of 12 |
+| `qwen2.5-coder:3b` (1 January 2027) | Verify the faulty statement (two runs) | 8 of 12 in both | 6 of 12, then 7 of 12 |
 
-With this model the agent can't be relied on yet. Finding a better model or prompt is the main open task.
+The revised prompt matched more bug lines but flagged at least half the correct files. In `13.py` it pointed to the right line yet reported a capitalization problem and missed the crash caused by a missing customer. These examples helped select the prompt, so results on other code may differ.
 
 
 | File | Job |
