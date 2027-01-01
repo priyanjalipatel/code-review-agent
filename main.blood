@@ -1,0 +1,75 @@
+/// `blood-review`: reviews what a Git branch changed.
+namespace blood_review
+
+/// Lists the changes on a branch, and asks a model to review one of the changed files.
+@derive(cli.Command)
+pub struct Args {
+    @cli.Command(help: "Branch to compare with", default: "main")
+    base: str,
+    @cli.Command(help: "Branch or commit to review", default: "HEAD")
+    head: str,
+    @cli.Command(help: "Folder of the Git repository", default: ".")
+    repo: str,
+    @cli.Command(help: "Also print the changed lines")
+    patch: bool,
+    @cli.Command(help: "Changed file to review with the model, as the list shows it")
+    review: Option<str>,
+    @cli.Command(help: "Ollama model that does the review", default: "qwen2.5-coder:3b")
+    model: str,
+    @cli.Command(help: "Address of the Ollama server on this computer", default: "http://127.0.0.1:11434")
+    model_url: str,
+}
+
+fn run(args: Args) needs { std.sys.Fs, std.sys.Stdio, http.Client }
+    fails { ChangesError, ReviewError, git.Error, http.ClientError, std.sys.IoError } {
+    let changes = collect(args.repo, args.base, args.head)?
+    if args.review is .Some(path) {
+        std.sys.Stdio.eprintln("Reviewing $path with ${args.model}...")
+        let findings = review_file(changes, path, args.model_url, args.model)?
+        std.sys.Stdio.write_out(findings_text(path, findings))?
+        return
+    }
+    std.sys.Stdio.write_out(summary(changes))?
+    if args.patch {
+        for c in changes { std.sys.Stdio.write_out("\n${c.patch}")? }
+    }
+}
+
+/// Runs the review and turns each failure into a plain message.
+fn run_or_explain(args: Args) -> u8 needs { std.sys.Fs, std.sys.Stdio, http.Client } {
+    let problem = try {
+        run(args)?
+        return 0
+    } catch {
+        ChangesError.UnknownRevision { name } => "no branch or commit named '$name'",
+        ChangesError.NoCommonHistory => "the two branches share no history",
+        ReviewError.NotChanged { path } => "'$path' is not one of the changed files",
+        ReviewError.Binary { path } => "'$path' is a binary file",
+        ReviewError.TooLarge { path, bytes } => "the change to '$path' is too large to review ($bytes bytes, limit $MAX_PATCH_BYTES)",
+        ReviewError.NotLocal { url } => "'$url' is not a plain http address on this computer; your code is only sent to a local model",
+        ReviewError.CutOff => "the model's answer was cut off; try another model",
+        ReviewError.BadAnswer => "the model's answer could not be understood; try another model",
+        git.Error.NotARepo => "'${args.repo}' is not in a Git repository",
+        std.sys.IoError { path, kind } => "cannot read '$path': $kind",
+        http.ClientError.Request { method, url, kind } => explain_request(.Request { method, url, kind }, args.model_url, args.model),
+        http.ClientError.Response { method, url, status, headers, body, kind } =>
+            explain_request(.Response { method, url, status, headers, body, kind }, args.model_url, args.model),
+        e => "cannot read the Git repository: $e",
+    }
+    std.sys.Stdio.eprintln("blood-review: $problem")
+    1
+}
+
+/// Exit codes: 0 success, 1 failure, 2 wrong options.
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let args = try { cli.parse<Args>(std.os.args())? } catch { u => return cli.report(u) }
+        // Plain HTTP is safe here because `review_file` refuses any address but this computer.
+        provide {
+            tls.Disabled, http.DnsLookup,
+            http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }),
+        } {
+            run_or_explain(args)
+        }
+    }
+}

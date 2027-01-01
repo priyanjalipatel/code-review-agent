@@ -1,0 +1,96 @@
+namespace blood_review
+
+const PATCH: str = "diff --git a/a.py b/a.py\n--- a/a.py\n+++ b/a.py\n@@ -1,3 +1,3 @@\n import os\n-x = 1\n+x = 2\n y = 3\n@@ -20,1 +20,2 @@ def f():\n z = 4\n+w = 5\n\\ No newline at end of file\n"
+
+fn changed(path: str, patch: str) -> Vec<Change> {
+    [Change { path: path.clone(), status: "M", added: 1, deleted: 0, is_binary: false, patch: patch.clone() }]
+}
+
+/// What Ollama sends back when the model answers `answer`.
+fn chat(answer: str, done_reason: str) -> str {
+    "{\"model\":\"m\",\"message\":{\"role\":\"assistant\",\"content\":${std.json.encode(answer)}},\"done\":true,\"done_reason\":\"$done_reason\"}"
+}
+
+test "lines are numbered as in the new file" {
+    let got = number_patch(PATCH)
+    assert got.text == "    1  import os\n    - -x = 1\n    2 +x = 2\n    3  y = 3\n  ...\n   20  z = 4\n   21 +w = 5\n"
+    assert got.shown == [1, 2, 3, 20, 21]
+}
+
+test "the request body is valid JSON even with quotes in the code" {
+    let body = request_body("m", "a \"b\".py", "say(\"hi\\n\")\t$$x")
+    let _ = std.json.format_pretty(body)?
+    assert body.contains("\"stream\":false")
+}
+
+test "findings on shown lines are kept and others dropped" {
+    provide { http.Client.Stub(.empty()) } {
+        http.ClientStubCtrl.on_post("/api/chat", 200, chat(
+            r#"{"findings":[{"line":21,"problem":"w is\nwrong"},{"line":99,"problem":"made up"}]}"#, "stop"))
+        let got = review_file(changed("a.py", PATCH), "a.py", "http://127.0.0.1:11434/", "m")?
+        assert got == [Finding { line: 21, problem: "w is wrong" }]
+        assert http.ClientStubCtrl.requests()[0].url == "http://127.0.0.1:11434/api/chat"
+    }
+}
+
+test "an answer that was cut off is an error, not a clean review" {
+    provide { http.Client.Stub(.empty()) } {
+        http.ClientStubCtrl.on_post("/api/chat", 200, chat("{\"findings\":[", "length"))
+        let got = try { let _ = review_file(changed("a.py", PATCH), "a.py", "http://localhost", "m")?; "ok" } catch {
+            ReviewError.CutOff => "cut off", _ => ?,
+        }
+        assert got == "cut off"
+    }
+}
+
+test "an answer that is not the agreed JSON is an error" {
+    provide { http.Client.Stub(.empty()) } {
+        http.ClientStubCtrl.on_post("/api/chat", 200, chat("looks good!", "stop"))
+        let got = try { let _ = review_file(changed("a.py", PATCH), "a.py", "http://localhost", "m")?; "ok" } catch {
+            ReviewError.BadAnswer => "bad", _ => ?,
+        }
+        assert got == "bad"
+    }
+}
+
+test "files that cannot be reviewed never reach the model" {
+    provide { http.Client.Stub(.empty()) } {
+        let big = "@@ -0,0 +1,1 @@\n+"
+        for _ in 0..MAX_PATCH_BYTES { big.push("x") }
+        let large = try { let _ = review_file(changed("a.py", big), "a.py", "http://localhost", "m")?; "ok" } catch {
+            ReviewError.TooLarge { .. } => "large", _ => ?,
+        }
+        let missing = try { let _ = review_file(changed("a.py", PATCH), "b.py", "http://localhost", "m")?; "ok" } catch {
+            ReviewError.NotChanged { .. } => "missing", _ => ?,
+        }
+        let remote = try { let _ = review_file(changed("a.py", PATCH), "a.py", "http://example.com", "m")?; "ok" } catch {
+            ReviewError.NotLocal { .. } => "remote", _ => ?,
+        }
+        assert remote == "remote"
+        assert large == "large" && missing == "missing"
+        assert http.ClientStubCtrl.request_count() == 0
+    }
+}
+
+test "a missing model is explained" {
+    provide { http.Client.Stub(.empty()) } {
+        http.ClientStubCtrl.on_post("/api/chat", 404, "{}")
+        let got = try { let _ = review_file(changed("a.py", PATCH), "a.py", "http://localhost", "m")?; "ok" } catch {
+            http.ClientError.Response { method, url, status, headers, body, kind } =>
+                explain_request(.Response { method, url, status, headers, body, kind }, "http://localhost", "m"),
+            _ => ?,
+        }
+        assert got == "no model named 'm'; try `ollama pull m`"
+    }
+}
+
+test "findings print as path, line and problem" {
+    assert findings_text("a.py", [Finding { line: 2, problem: "bad" }]) == "a.py:2: bad\n"
+    assert findings_text("a.py", []) == "a.py: no problems found\n"
+}
+
+test "only this computer counts as local" {
+    assert is_local("http://127.0.0.1:11434") && is_local("http://localhost:11434")
+    assert !is_local("http://localhost.example.com") && !is_local("http://192.168.1.5:11434") && !is_local("nonsense")
+    assert !is_local("https://localhost") && !is_local("http://localhost@example.com")
+}

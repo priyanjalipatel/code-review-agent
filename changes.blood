@@ -1,0 +1,113 @@
+/// Finds what a branch changed, reading the Git repository directly.
+namespace blood_review
+
+/// Git's mode for a submodule. Its object is a commit in another repository.
+priv const SUBMODULE_MODE: u32 = 0o160000
+
+/// Lines of unchanged code kept around each change.
+pub const CONTEXT_LINES: u64 = 3
+
+/// One changed file.
+@derive(Eq, Show)
+pub struct Change {
+    pub path: str
+    pub status: str
+    pub added: u64
+    pub deleted: u64
+    pub is_binary: bool
+    pub patch: str
+}
+
+/// Why the changes could not be read.
+@derive(Eq, Show)
+pub enum ChangesError {
+    UnknownRevision { name: str }
+    NoCommonHistory
+}
+
+/// Resolves a branch, tag or commit name.
+fn resolve(repo: git.Repo, mut store: git.object.Store, name: str) -> git.Oid
+    needs { std.sys.Fs } fails { ChangesError, git.Error, std.sys.IoError } {
+    try {
+        git.rev.rev_parse(repo, mut store, name)?
+    } catch {
+        git.Error.RefNotFound | git.Error.BadRef | git.Error.BadRevSpec | git.Error.ObjectNotFound
+            | git.Error.InvalidOid | git.Error.PathNotFound => fail ChangesError.UnknownRevision { name: name.clone() },
+        _ => ?,
+    }
+}
+
+/// One letter for the kind of change, as `git diff --name-status` prints it.
+pub fn status_letter(kind: git.diff.DeltaKind) -> str {
+    match kind {
+        .Added => "A",
+        .Deleted => "D",
+        .Modified => "M",
+        .TypeChanged => "T",
+    }
+}
+
+/// Reads one side of a change. A missing file and a submodule are both empty.
+fn read_side(mut store: git.object.Store, oid: Option<git.Oid>, mode: u32) -> Vec<u8>
+    needs { std.sys.Fs } fails { git.Error, std.sys.IoError } {
+    if mode == SUBMODULE_MODE { return [] }
+    match oid {
+        .Some(id) => store.read(id)?.data,
+        .None => [],
+    }
+}
+
+/// Lists the files that `head` changed since it split from `base`. Only commits count.
+pub fn collect(path: str, base: str, head: str) -> Vec<Change>
+    needs { std.sys.Fs } fails { ChangesError, git.Error, std.sys.IoError } {
+    let repo = git.open(path)?
+    let store = git.object.Store.open(repo)?
+    let base_id = resolve(repo, mut store, base)?
+    let head_id = resolve(repo, mut store, head)?
+    let .Some(fork) = git.rev.merge_base(mut store, base_id, head_id)? else {
+        fail ChangesError.NoCommonHistory
+    }
+    let (_, old_commit) = store.peel_to_commit(fork)?
+    let (_, new_commit) = store.peel_to_commit(head_id)?
+    let files = git.diff.diff_trees(
+        mut store, .Some(old_commit.tree), .Some(new_commit.tree), git.diff.TreeDiffOptions.default(),
+    )?
+    let out: Vec<Change> = []
+    for f in files {
+        let old = read_side(mut store, f.old_oid, f.old_mode)?
+        let new = read_side(mut store, f.new_oid, f.new_mode)?
+        let blob = git.diff.diff_blobs(old, new, CONTEXT_LINES)
+        let patch = git.diff.format_file_patch(
+            f.path, f.old_mode, f.new_mode, f.old_oid, f.new_oid, old, new, CONTEXT_LINES,
+        )
+        out.push(Change {
+            path: f.path.clone(),
+            status: status_letter(f.kind),
+            added: blob.stats.added,
+            deleted: blob.stats.deleted,
+            is_binary: blob.is_binary,
+            patch: std.text.from_utf8_lossy(patch),
+        })
+    }
+    out
+}
+
+/// The summary printed for a list of changes.
+pub fn summary(changes: Vec<Change>) -> str {
+    if changes.is_empty() { return "No committed changes to review.\n" }
+    let out = ""
+    let added: u64 = 0
+    let deleted: u64 = 0
+    for c in changes {
+        if c.is_binary {
+            out.push("${c.status}  ${c.path}  (binary)\n")
+        } else {
+            out.push("${c.status}  ${c.path}  +${c.added} -${c.deleted}\n")
+        }
+        added += c.added
+        deleted += c.deleted
+    }
+    let noun = if changes.len() == 1 { "file" } else { "files" }
+    out.push("\n${changes.len()} $noun changed, +$added -$deleted\n")
+    out
+}

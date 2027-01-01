@@ -1,0 +1,171 @@
+/// Asks a model served by Ollama to review one changed file.
+namespace blood_review
+
+/// The largest patch sent, in bytes. Ollama silently drops text beyond the context size, so
+/// a patch that might not fit is refused instead of being half reviewed.
+pub const MAX_PATCH_BYTES: u64 = 16_000
+
+/// Tokens the model can hold: the patch, the instructions and the answer.
+priv const CONTEXT_TOKENS: u64 = 8192
+
+/// Tokens the answer may use. Small models sometimes repeat themselves until they are stopped.
+priv const ANSWER_TOKENS: u64 = 500
+
+/// How long one review may take. Loading a model and reading a long patch is slow on a processor.
+priv const REVIEW_MS: u64 = 300_000
+
+priv const INSTRUCTIONS: str = "You are a careful code reviewer. Find bugs in the added lines: crashes, wrong results, security holes, lost data. Each line starts with its number in the new file; '+' marks an added line and '-' a removed line. For each bug give its line number and one short sentence saying which input goes wrong and how. Ignore style. Return an empty list if the code is correct."
+
+/// The shape Ollama forces the answer into.
+priv const ANSWER_SCHEMA: str = r#"{"type":"object","properties":{"findings":{"type":"array","maxItems":5,"items":{"type":"object","properties":{"line":{"type":"integer"},"problem":{"type":"string"}},"required":["line","problem"]}}},"required":["findings"]}"#
+
+/// One possible bug.
+@derive(Eq, Show, std.Json)
+pub struct Finding {
+    pub line: i64
+    pub problem: str
+}
+
+@derive(std.Json)
+struct Answer { findings: Vec<Finding> }
+
+@derive(std.Json)
+struct ChatMessage { content: str }
+
+@derive(std.Json)
+struct ChatReply { message: ChatMessage, done_reason: str }
+
+/// Why a file could not be reviewed.
+@derive(Eq, Show)
+pub enum ReviewError {
+    NotChanged { path: str }
+    Binary { path: str }
+    TooLarge { path: str, bytes: u64 }
+    NotLocal { url: str }
+    CutOff
+    BadAnswer
+}
+
+/// A patch with its line numbers written out.
+pub struct NumberedPatch {
+    pub text: str
+    /// Every line of the new file that the text shows.
+    pub shown: Vec<i64>
+}
+
+/// The first new line number in a hunk header such as `@@ -1,2 +3,4 @@`.
+fn hunk_start(header: str) -> i64 {
+    let plus = header.find("+") ?? return 0
+    let rest = header[plus + 1..header.len()]
+    let digits = ""
+    for c in rest.chars() {
+        let code: u32 = c
+        if code < 48 || code > 57 { break }
+        digits.push_byte(code.to_u8())
+    }
+    std.num.parse_i64(digits) ?? 0
+}
+
+/// Writes the new file's line number before each line, because small models miscount hunks.
+pub fn number_patch(patch: str) -> NumberedPatch {
+    let text = ""
+    let shown: Vec<i64> = []
+    let next: i64 = 0
+    let in_hunk = false
+    for line in patch.split("\n") {
+        if line.starts_with("@@") {
+            if in_hunk { text.push("  ...\n") }
+            in_hunk = true
+            next = hunk_start(line)
+        } else if in_hunk && line.starts_with("-") {
+            text.push("    - $line\n")
+        } else if in_hunk && (line.starts_with("+") || line.starts_with(" ")) {
+            std.text.push_pad_start(mut text, "$next", 5, std.text.Char(32))
+            text.push(" $line\n")
+            shown.push(next)
+            next += 1
+        }
+    }
+    NumberedPatch { text, shown }
+}
+
+/// The JSON body sent to Ollama's `/api/chat`.
+pub fn request_body(model: str, path: str, patch: str) -> str {
+    let question = "File: $path\n\n$patch"
+    let out = "{\"model\":${std.json.encode(model)},\"stream\":false,\"keep_alive\":\"10m\",\"format\":"
+    out.push(ANSWER_SCHEMA)
+    out.push(",\"options\":{\"temperature\":0,\"seed\":1,\"num_ctx\":$CONTEXT_TOKENS,\"num_predict\":$ANSWER_TOKENS}")
+    out.push(",\"messages\":[{\"role\":\"system\",\"content\":${std.json.encode(INSTRUCTIONS)}}")
+    out.push(",{\"role\":\"user\",\"content\":${std.json.encode(question)}}]}")
+    out
+}
+
+/// Replaces control characters, so that reviewed code cannot steer the terminal through the model.
+pub fn one_line(text: str) -> str {
+    let out = ""
+    for c in text.chars() {
+        let code: u32 = c
+        if code < 32 || (code >= 127 && code < 160) { out.push(" ") } else { out.push_char(c) }
+    }
+    out.trim()
+}
+
+/// Reviews one file of `changes`. Findings on lines the model was not shown are dropped.
+pub fn review_file(changes: Vec<Change>, path: str, url: str, model: str) -> Vec<Finding>
+    needs { http.Client } fails { ReviewError, http.ClientError } {
+    if !is_local(url) { fail ReviewError.NotLocal { url: url.clone() } }
+    let .Some(i) = changes.find_index({ c => c.path == path }) else {
+        fail ReviewError.NotChanged { path: path.clone() }
+    }
+    if changes[i].is_binary { fail ReviewError.Binary { path: path.clone() } }
+    let patch = number_patch(changes[i].patch)
+    if patch.shown.is_empty() { return [] }
+    if patch.text.len() > MAX_PATCH_BYTES {
+        fail ReviewError.TooLarge { path: path.clone(), bytes: patch.text.len() }
+    }
+    let base = std.text.strip_suffix(url, "/") ?? url.clone()
+    let req = http.ClientRequest.post("$base/api/chat")
+        .with_json_body(request_body(model, path, patch.text))
+        .with_timeout(http.ClientTimeout {
+            connect_ms: 5_000, headers_ms: REVIEW_MS, total_ms: REVIEW_MS, idle_ms: REVIEW_MS,
+        })
+    let reply = http.Client.execute(req)?.filter_status_ok()?.json<ChatReply>()?
+    if reply.done_reason != "stop" { fail ReviewError.CutOff }
+    let answer = std.json.decode<Answer>(reply.message.content) ?? fail ReviewError.BadAnswer
+    let kept: Vec<Finding> = []
+    for f in answer.findings {
+        if patch.shown.contains(f.line) { kept.push(Finding { line: f.line, problem: one_line(f.problem) }) }
+    }
+    kept
+}
+
+/// The findings as printed, one per line.
+pub fn findings_text(path: str, findings: Vec<Finding>) -> str {
+    if findings.is_empty() { return "$path: no problems found\n" }
+    let out = ""
+    for f in findings { out.push("$path:${f.line}: ${f.problem}\n") }
+    out
+}
+
+/// Whether `url` is a plain address on this computer. Code is never sent elsewhere, because
+/// Blood's encryption (TLS) is not audited yet.
+pub fn is_local(url: str) -> bool {
+    let parsed = http.parse_url(url) ?? return false
+    parsed.scheme == .Http && (parsed.host == "127.0.0.1" || parsed.host == "localhost")
+}
+
+/// A plain explanation of a failed request.
+pub fn explain_request(err: http.ClientError, url: str, model: str) -> str {
+    match err {
+        .Request { kind, .. } => match kind {
+            .Connect { .. } => "cannot reach Ollama at $url; is it running?",
+            .Timeout { .. } => "the model took too long to answer",
+            _ => "cannot ask the model: $kind",
+        },
+        .Response { status, .. } => if status == 404 {
+            "no model named '$model'; try `ollama pull $model`"
+        } else {
+            "unexpected reply from Ollama (status $status)"
+        },
+    }
+}

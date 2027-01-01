@@ -1,0 +1,31 @@
+namespace blood_review
+
+fn change(path: str, added: u64, deleted: u64, is_binary: bool) -> Change {
+    Change { path: path.clone(), status: "M", added, deleted, is_binary, patch: "" }
+}
+
+test "an empty list says there is nothing to review" {
+    assert summary([]) == "No committed changes to review.\n"
+}
+
+test "one file is counted in the singular" {
+    assert summary([change("a.py", 2, 1, false)]) == "M  a.py  +2 -1\n\n1 file changed, +2 -1\n"
+}
+
+test "totals add up and binary files are marked" {
+    let got = summary([change("a.py", 2, 1, false), change("logo.png", 0, 0, true), change("b.py", 3, 4, false)])
+    assert got == "M  a.py  +2 -1\nM  logo.png  (binary)\nM  b.py  +3 -4\n\n3 files changed, +5 -5\n"
+}
+
+test "status letters match git" {
+    assert status_letter(.Added) == "A"
+    assert status_letter(.Deleted) == "D"
+    assert status_letter(.Modified) == "M"
+    assert status_letter(.TypeChanged) == "T"
+}
+
+test "options have sensible defaults" {
+    let args = cli.parse<Args>([])?
+    assert args.base == "main" && args.head == "HEAD" && args.repo == "."
+    assert !args.patch
+}
