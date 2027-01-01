@@ -79,11 +79,12 @@ bench/run.py --model NAME    # measure another Ollama model
 
 This reviews 24 small files: 12 with a known bug and 12 correct versions of the same code. A bug counts as caught when a finding points at one of its lines, so read the explanations too. `bench/expected.tsv` lists the bugs.
 
-| Model | Bugs caught | Correct files with false alarms |
-|---|---|---|
-| `qwen2.5-coder:3b` (1 January 2027) | 0 of 12 | 1 of 12 |
+| Model | Prompt | Bugs with a line match | Correct files with false alarms |
+|---|---|---|---|
+| `qwen2.5-coder:3b` (1 January 2027) | Original | 0 of 12 | 1 of 12 |
+| `qwen2.5-coder:3b` (1 January 2027) | Verify the faulty statement (two runs) | 8 of 12 in both | 6 of 12, then 7 of 12 |
 
-With this model the agent can't be relied on yet. Finding a better model or prompt is the main open task.
+The revised prompt matched more bug lines but flagged at least half the correct files. In `13.py` it pointed to the right line yet reported a capitalization problem and missed the crash caused by a missing customer. These examples helped select the prompt, so results on other code may differ.
 
 
 | File | Job |

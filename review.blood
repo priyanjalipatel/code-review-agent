@@ -14,7 +14,14 @@ priv const ANSWER_TOKENS: u64 = 500
 /// How long one review may take. Loading a model and reading a long patch is slow on a processor.
 priv const REVIEW_MS: u64 = 300_000
 
-priv const INSTRUCTIONS: str = "You are a careful code reviewer. Find bugs in the added lines: crashes, wrong results, security holes, lost data. Each line starts with its number in the new file; '+' marks an added line and '-' a removed line. For each bug give its line number and one short sentence saying which input goes wrong and how. Ignore style. Return an empty list if the code is correct."
+priv const INSTRUCTIONS: str = r#"Review the following code for potential bugs.
+Consider possible inputs and edge cases.
+Explain whether there are any logical, runtime or security errors in the added lines (+).
+For each identified bug, locate the exact statement where the faulty operation occurs.
+Use the line number explicitly printed before that statement.
+Do not count lines manually.
+Verify that the reported line contains the operation responsible for the bug before returning your answer.
+Ignore style and removed lines (-). Describe the failing input and result in one short sentence. Return an empty list if the code is correct."#
 
 /// The shape Ollama forces the answer into.
 priv const ANSWER_SCHEMA: str = r#"{"type":"object","properties":{"findings":{"type":"array","maxItems":5,"items":{"type":"object","properties":{"line":{"type":"integer"},"problem":{"type":"string"}},"required":["line","problem"]}}},"required":["findings"]}"#
