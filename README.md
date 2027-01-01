@@ -70,13 +70,28 @@ tests/compare_with_git.sh ./blood_review
 
 The second command checks the results against `git diff` in a throwaway repository.
 
-## Files
+## Measure
+
+```sh
+bench/run.py                 # needs Ollama; takes 1 to 3 minutes on a processor
+bench/run.py --model NAME    # measure another Ollama model
+```
+
+This reviews 24 small files: 12 with a known bug and 12 correct versions of the same code. A bug counts as caught when a finding points at one of its lines, so read the explanations too. `bench/expected.tsv` lists the bugs.
+
+| Model | Bugs caught | Correct files with false alarms |
+|---|---|---|
+| `qwen2.5-coder:3b` (1 January 2027) | 0 of 12 | 1 of 12 |
+
+With this model the agent can't be relied on yet. Finding a better model or prompt is the main open task.
+
 
 | File | Job |
 |---|---|
 | `main.blood` | Options and error messages |
 | `changes.blood` | Reads the changes from Git |
 | `review.blood` | Asks the model to review one file |
+| `bench/` | Sample files and the script that measures the agent |
 | `*_tests.blood` | Unit tests; the model's replies are faked |
 
 ## How to help
@@ -85,12 +100,12 @@ Work on your own branch and open a pull request. Run both test commands above fi
 
 No Blood needed:
 
-- Collect small code samples with known bugs, and some correct ones
-- Try other free Ollama models and compare what they catch
+- Add sample files with known bugs, and correct versions of them, to `bench/`
+- Try other free Ollama models with `bench/run.py` and add the results to the table
 - Follow the setup steps on your computer and report what goes wrong
 
 In Blood (`blood guide` explains the language):
 
-- Measure how many bugs the agent catches and how often it raises a false alarm
+- Improve the instructions sent to the model in `review.blood`, and measure the difference
 - Double-check each finding to cut false alarms
 - Review all changed files in one run
