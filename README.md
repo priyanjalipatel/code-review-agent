@@ -8,7 +8,7 @@ A code review agent written in [Blood](https://blood-lang.org).
 
 You need Linux, or macOS 15+ on Apple Silicon. On Linux, install Clang 16 or newer. On macOS, install the Xcode Command Line Tools.
 
-1. Install [Blood](https://blood-lang.org). This project uses version 0.0.28; if yours differs, Blood offers to download the right one.
+1. Install [Blood](https://blood-lang.org) version 0.0.30. If you have a different version, Blood offers to download the right one.
 
    ```sh
    curl -fsSL https://blood-lang.org/install.sh | sh
